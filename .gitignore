@@ -1,0 +1,15 @@
+build/
+dist/
+output/
+tmp/
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
