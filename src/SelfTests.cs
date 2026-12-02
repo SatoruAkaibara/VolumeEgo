@@ -27,23 +27,41 @@ namespace VolumeEgo
                 Check(Cycle.Next(available, new List<string> { "a" }, "a") == a, "Single selection is stable", log);
                 string warning;
                 var defaults = Settings.Load(Path.Combine(temp, "missing.json"), out warning);
-                Check(defaults.Modifiers == 3 && defaults.Key == 32 && defaults.Notifications && warning == null, "First-run defaults", log);
+                Check(defaults.Modifiers == 3 && defaults.Key == 32 && defaults.VolumeUpKey == 38 && defaults.VolumeDownKey == 40 && defaults.MuteKey == 77 && defaults.VolumeStepPercent == 6 && defaults.ShowVolumeHud && defaults.DarkMode && defaults.Notifications && warning == null, "First-run defaults", log);
+
+                Directory.CreateDirectory(temp);
+                string v1Path = Path.Combine(temp, "v1.json");
+                File.WriteAllText(v1Path, "{\"SelectedIds\":[\"b\"],\"Modifiers\":3,\"Key\":32,\"Notifications\":false,\"Initialized\":true}");
+                var migrated = Settings.Load(v1Path, out warning);
+                Check(warning == null && migrated.SelectedIds.SequenceEqual(new List<string> { "b" }) && !migrated.Notifications && migrated.VolumeUpModifiers == 3 && migrated.VolumeUpKey == 38 && migrated.VolumeDownModifiers == 3 && migrated.VolumeDownKey == 40 && migrated.MuteModifiers == 3 && migrated.MuteKey == 77 && migrated.VolumeStepPercent == 6 && migrated.ShowVolumeHud && migrated.DarkMode, "v1 preferences migrate cleanly with new defaults", log);
+
                 string path = Path.Combine(temp, "settings.json");
-                var settings = new Settings { SelectedIds = selected, Initialized = true, Notifications = false, Modifiers = 6, Key = 75 };
+                var settings = new Settings { SelectedIds = selected, Initialized = true, Notifications = false, Modifiers = 6, Key = 75, VolumeUpModifiers = 2, VolumeUpKey = 187, VolumeDownModifiers = 2, VolumeDownKey = 189, MuteModifiers = 6, MuteKey = 77, VolumeStepPercent = 10, ShowVolumeHud = false, DarkMode = false };
                 settings.Save(path);
                 var loaded = Settings.Load(path, out warning);
-                Check(warning == null && loaded.SelectedIds.SequenceEqual(selected) && loaded.Modifiers == 6 && loaded.Key == 75 && !loaded.Notifications && loaded.Initialized, "Preferences round-trip and preserve cycle order", log);
+                Check(warning == null && loaded.SelectedIds.SequenceEqual(selected) && loaded.Modifiers == 6 && loaded.Key == 75 && loaded.VolumeUpModifiers == 2 && loaded.VolumeUpKey == 187 && loaded.VolumeDownModifiers == 2 && loaded.VolumeDownKey == 189 && loaded.MuteModifiers == 6 && loaded.MuteKey == 77 && loaded.VolumeStepPercent == 10 && !loaded.ShowVolumeHud && !loaded.DarkMode && !loaded.Notifications && loaded.Initialized, "Preferences round-trip and preserve cycle order", log);
                 settings.Key = 76; settings.Save(path);
                 Check(Settings.Load(path, out warning).Key == 76, "Atomic replacement of saved preferences", log);
                 File.WriteAllText(path, "{broken");
                 Check(Settings.Load(path, out warning).Key == 32 && warning != null, "Corrupt preferences recover safely", log);
-                settings.Modifiers = 0; settings.Save(path);
-                Check(Settings.Load(path, out warning).Modifiers == 3 && warning != null, "Invalid shortcuts recover safely", log);
-                Check(Native.ShortcutLabel(3, 32) == "Ctrl + Alt + Space", "Shortcut formatting", log);
+                settings.VolumeUpModifiers = 0; settings.Save(path);
+                Check(Settings.Load(path, out warning).VolumeUpModifiers == 3 && warning != null, "Invalid shortcuts recover safely", log);
+
+                Check(VolumeMath.ToPercent(VolumeMath.Step(0.50f, 6)) == 56 && VolumeMath.ToPercent(VolumeMath.Step(0.98f, 6)) == 100 && VolumeMath.ToPercent(VolumeMath.Step(0.02f, -6)) == 0 && VolumeMath.Clamp(float.NaN) == 0f, "VolumeMath stepping and clamping", log);
+                Check(VolumeMath.ToSegments(0.5f, true, 16) == 0 && VolumeMath.ToSegments(0f, false, 16) == 0 && VolumeMath.ToSegments(0.01f, false, 16) == 1 && VolumeMath.ToSegments(0.5f, false, 16) == 8 && VolumeMath.ToSegments(1f, false, 16) == 16, "VolumeMath HUD segment mapping", log);
+
+                Check(Native.ShortcutLabel(3, 32) == "Ctrl + Alt + Space" && Native.ShortcutLabel(3, 38) == "Ctrl + Alt + Up" && Native.ShortcutLabel(3, 40) == "Ctrl + Alt + Down" && Native.ShortcutLabel(3, 77) == "Ctrl + Alt + M", "Shortcut formatting", log);
                 var audio = new AudioService();
                 var outputs = audio.GetDevices();
                 Check(outputs.Select(d => d.Id).Distinct().Count() == outputs.Count, "Windows Core Audio enumeration", log);
                 foreach (var output in outputs) log.Add("DEVICE: " + output.Name + (output.IsDefault ? " [default]" : ""));
+                if (outputs.Any(d => d.IsDefault))
+                {
+                    int currentVol;
+                    bool currentMute;
+                    bool gotVol = audio.TryGetVolumeState(out currentVol, out currentMute);
+                    Check(gotVol && currentVol >= 0 && currentVol <= 100, "Windows Core Audio volume state read", log);
+                }
                 // Opt-in integration test reapplies the existing media default, then restores each role.
                 if (testSwitch)
                 {

@@ -18,9 +18,36 @@ namespace VolumeEgo
             if ((modifiers & 1) != 0) text += "Alt + ";
             if ((modifiers & 4) != 0) text += "Shift + ";
             var value = KeyInterop.KeyFromVirtualKey((int)key);
-            string label = value == System.Windows.Input.Key.Space ? "Space" : value.ToString();
-            if (label.Length == 2 && label[0] == 'D' && char.IsDigit(label[1])) label = label.Substring(1);
+            string label = FormatKey(value);
             return text + label;
+        }
+
+        private static string FormatKey(Key value)
+        {
+            switch (value)
+            {
+                case Key.Space: return "Space";
+                case Key.Up: return "Up";
+                case Key.Down: return "Down";
+                case Key.Left: return "Left";
+                case Key.Right: return "Right";
+                case Key.OemPlus: return "+";
+                case Key.OemMinus: return "-";
+                case Key.Add: return "Num +";
+                case Key.Subtract: return "Num -";
+                case Key.OemOpenBrackets: return "[";
+                case Key.OemCloseBrackets: return "]";
+                case Key.PageUp: return "PgUp";
+                case Key.PageDown: return "PgDn";
+                case Key.VolumeUp: return "Vol Up";
+                case Key.VolumeDown: return "Vol Down";
+                case Key.VolumeMute: return "Vol Mute";
+                default:
+                    string label = value.ToString();
+                    if (label.Length == 2 && label[0] == 'D' && char.IsDigit(label[1])) return label.Substring(1);
+                    if (label.StartsWith("NumPad") && label.Length == 7) return "Num " + label.Substring(6);
+                    return label;
+            }
         }
     }
 }

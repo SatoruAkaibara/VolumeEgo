@@ -25,6 +25,37 @@ namespace VolumeEgo
         }
     }
 
+    public static class VolumeMath
+    {
+        public static float Clamp(float scalar)
+        {
+            if (float.IsNaN(scalar) || scalar <= 0f) return 0f;
+            if (scalar >= 1f) return 1f;
+            return scalar;
+        }
+
+        public static float Step(float current, int deltaPercent)
+        {
+            return Clamp(Clamp(current) + (deltaPercent / 100f));
+        }
+
+        public static int ToPercent(float scalar)
+        {
+            return (int)Math.Round(Clamp(scalar) * 100f);
+        }
+
+        public static int ToSegments(float scalar, bool muted, int totalSegments)
+        {
+            if (muted || totalSegments <= 0) return 0;
+            float clamped = Clamp(scalar);
+            if (clamped <= 0f) return 0;
+            int filled = (int)Math.Ceiling(clamped * totalSegments);
+            if (filled < 1) return 1;
+            if (filled > totalSegments) return totalSegments;
+            return filled;
+        }
+    }
+
     public sealed class AudioService
     {
         public List<AudioDevice> GetDevices()
@@ -79,6 +110,143 @@ namespace VolumeEgo
                     Marshal.ThrowExceptionForHR(policy.SetDefaultEndpoint(id, role));
             }
             finally { Release(policy); }
+        }
+
+        public float GetMasterVolume()
+        {
+            return WithEndpointVolume(delegate(IAudioEndpointVolume endpoint)
+            {
+                float level;
+                Marshal.ThrowExceptionForHR(endpoint.GetMasterVolumeLevelScalar(out level));
+                return VolumeMath.Clamp(level);
+            });
+        }
+
+        public void SetMasterVolume(float scalar)
+        {
+            float clamped = VolumeMath.Clamp(scalar);
+            WithEndpointVolume(delegate(IAudioEndpointVolume endpoint)
+            {
+                Guid context = Guid.Empty;
+                Marshal.ThrowExceptionForHR(endpoint.SetMasterVolumeLevelScalar(clamped, ref context));
+                return true;
+            });
+        }
+
+        public bool GetMute()
+        {
+            return WithEndpointVolume(delegate(IAudioEndpointVolume endpoint)
+            {
+                bool muted;
+                Marshal.ThrowExceptionForHR(endpoint.GetMute(out muted));
+                return muted;
+            });
+        }
+
+        public void SetMute(bool muted)
+        {
+            WithEndpointVolume(delegate(IAudioEndpointVolume endpoint)
+            {
+                Guid context = Guid.Empty;
+                Marshal.ThrowExceptionForHR(endpoint.SetMute(muted, ref context));
+                return true;
+            });
+        }
+
+        public bool TryGetVolumeState(out int percent, out bool muted)
+        {
+            int outPercent = 0;
+            bool outMuted = false;
+            bool ok = TryWithEndpointVolume(delegate(IAudioEndpointVolume endpoint)
+            {
+                float level;
+                Marshal.ThrowExceptionForHR(endpoint.GetMasterVolumeLevelScalar(out level));
+                Marshal.ThrowExceptionForHR(endpoint.GetMute(out outMuted));
+                outPercent = VolumeMath.ToPercent(level);
+            });
+            percent = outPercent;
+            muted = outMuted;
+            return ok;
+        }
+
+        public int AdjustMasterVolume(int deltaPercent, out bool muted)
+        {
+            bool outMuted = false;
+            int outPercent = WithEndpointVolume(delegate(IAudioEndpointVolume endpoint)
+            {
+                float level;
+                bool isMuted;
+                Marshal.ThrowExceptionForHR(endpoint.GetMasterVolumeLevelScalar(out level));
+                Marshal.ThrowExceptionForHR(endpoint.GetMute(out isMuted));
+                float next = VolumeMath.Step(level, deltaPercent);
+                Guid context = Guid.Empty;
+                Marshal.ThrowExceptionForHR(endpoint.SetMasterVolumeLevelScalar(next, ref context));
+                if (deltaPercent > 0 && isMuted)
+                {
+                    Marshal.ThrowExceptionForHR(endpoint.SetMute(false, ref context));
+                    isMuted = false;
+                }
+                outMuted = isMuted;
+                return VolumeMath.ToPercent(next);
+            });
+            muted = outMuted;
+            return outPercent;
+        }
+
+        public bool ToggleMute(out int percent)
+        {
+            int outPercent = 0;
+            bool nextMuted = WithEndpointVolume(delegate(IAudioEndpointVolume endpoint)
+            {
+                float level;
+                bool isMuted;
+                Marshal.ThrowExceptionForHR(endpoint.GetMasterVolumeLevelScalar(out level));
+                Marshal.ThrowExceptionForHR(endpoint.GetMute(out isMuted));
+                bool target = !isMuted;
+                Guid context = Guid.Empty;
+                Marshal.ThrowExceptionForHR(endpoint.SetMute(target, ref context));
+                outPercent = VolumeMath.ToPercent(level);
+                return target;
+            });
+            percent = outPercent;
+            return nextMuted;
+        }
+
+        private delegate T EndpointAction<T>(IAudioEndpointVolume endpoint);
+        private delegate void EndpointVoidAction(IAudioEndpointVolume endpoint);
+
+        private T WithEndpointVolume<T>(EndpointAction<T> action)
+        {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            object rawEndpoint = null;
+            try
+            {
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+                Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out device));
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                Marshal.ThrowExceptionForHR(device.Activate(ref iid, 23, IntPtr.Zero, out rawEndpoint));
+                return action((IAudioEndpointVolume)rawEndpoint);
+            }
+            finally { Release(rawEndpoint); Release(device); Release(enumerator); }
+        }
+
+        private bool TryWithEndpointVolume(EndpointVoidAction action)
+        {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            object rawEndpoint = null;
+            try
+            {
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null) return false;
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out rawEndpoint) != 0 || rawEndpoint == null) return false;
+                action((IAudioEndpointVolume)rawEndpoint);
+                return true;
+            }
+            catch { return false; }
+            finally { Release(rawEndpoint); Release(device); Release(enumerator); }
         }
 
         private static void Release(object value) { if (value != null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value); }
@@ -140,5 +308,23 @@ namespace VolumeEgo
         [PreserveSig] int SetPropertyValue(string id, int store, ref PropertyKey key, ref PropVariant value);
         [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
         [PreserveSig] int SetEndpointVisibility(string id, int visible);
+    }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAudioEndpointVolume
+    {
+        [PreserveSig] int RegisterControlChangeNotify(IntPtr client);
+        [PreserveSig] int UnregisterControlChangeNotify(IntPtr client);
+        [PreserveSig] int GetChannelCount(out uint channelCount);
+        [PreserveSig] int SetMasterVolumeLevel(float levelDb, ref Guid eventContext);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid eventContext);
+        [PreserveSig] int GetMasterVolumeLevel(out float levelDb);
+        [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
+        [PreserveSig] int SetChannelVolumeLevel(uint channelNumber, float levelDb, ref Guid eventContext);
+        [PreserveSig] int SetChannelVolumeLevelScalar(uint channelNumber, float level, ref Guid eventContext);
+        [PreserveSig] int GetChannelVolumeLevel(uint channelNumber, out float levelDb);
+        [PreserveSig] int GetChannelVolumeLevelScalar(uint channelNumber, out float level);
+        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool isMuted, ref Guid eventContext);
+        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool isMuted);
     }
 }
